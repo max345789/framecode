@@ -14,13 +14,17 @@ interface StageProps {
   aspect: AspectId;
   time: number;
   duration: number;
+  inPoint: number;
+  outPoint: number;
   fps: number;
   playing: boolean;
   loop: boolean;
   errorActive: boolean;
+  embed?: boolean;
   previewScale: PreviewScale;
   perfStats: PerfStats;
   onPreviewScaleChange: (scale: PreviewScale) => void;
+  onInOutChange: (inPoint: number, outPoint: number) => void;
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
   onScrubStart: () => void;
@@ -108,13 +112,17 @@ export default function Stage({
   aspect,
   time,
   duration,
+  inPoint,
+  outPoint,
   fps,
   playing,
   loop,
   errorActive,
+  embed = false,
   previewScale,
   perfStats,
   onPreviewScaleChange,
+  onInOutChange,
   onTogglePlay,
   onSeek,
   onScrubStart,
@@ -219,44 +227,49 @@ export default function Stage({
   };
 
   const scaleBadge = previewScale === 'half' ? '0.5×' : previewScale === 'full' ? '1×' : 'Auto';
+  const isTrimmed = inPoint > 0.01 || outPoint < duration - 0.01;
+  const inPct = duration > 0 ? clamp(inPoint / duration, 0, 1) * 100 : 0;
+  const outPct = duration > 0 ? clamp(outPoint / duration, 0, 1) * 100 : 100;
 
   return (
     <section className="stage-card" aria-label="Preview and timeline">
-      <header className="stage-top">
-        <div className="stage-top-left">
-          <span className={`preview-dot ${playing ? 'is-playing' : ''} ${errorActive ? 'is-error' : ''}`} />
-          <span className="stage-title">{errorActive ? 'Last good scene' : 'Preview'}</span>
-          <span className="stage-file">scene.js</span>
-        </div>
-        <div className="stage-top-right">
-          <span className="meta-chip perf-chip" title="Frame draw time & live playback FPS">
-            <Activity size={13} strokeWidth={1.75} />
-            <span>
-              {perfStats.drawMs.toFixed(1)} ms{playing && perfStats.measuredFps > 0 ? ` · ${Math.min(120, Math.round(perfStats.measuredFps))} fps` : ''}
-            </span>
-          </span>
-          <div className="segmented scale-segmented" role="group" aria-label="Preview render scale" title={`Preview render scale (${scaleBadge})`}>
-            {(['auto', 'half', 'full'] as PreviewScale[]).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                className={previewScale === mode ? 'is-active' : ''}
-                onClick={() => onPreviewScaleChange(mode)}
-                aria-pressed={previewScale === mode}
-              >
-                {mode === 'auto' ? 'Auto' : mode === 'half' ? '½×' : 'Full'}
-              </button>
-            ))}
+      {!embed && (
+        <header className="stage-top">
+          <div className="stage-top-left">
+            <span className={`preview-dot ${playing ? 'is-playing' : ''} ${errorActive ? 'is-error' : ''}`} />
+            <span className="stage-title">{errorActive ? 'Last good scene' : 'Preview'}</span>
+            <span className="stage-file">scene.js</span>
           </div>
-          <span className="meta-chip hide-narrow">
-            {info.width} × {info.height}
-          </span>
-          <button type="button" className="icon-pill" onClick={onDownloadPng} title="Download current frame as PNG">
-            <Camera size={14} strokeWidth={2} />
-            <span>PNG</span>
-          </button>
-        </div>
-      </header>
+          <div className="stage-top-right">
+            <span className="meta-chip perf-chip" title="Frame draw time & live playback FPS">
+              <Activity size={13} strokeWidth={1.75} />
+              <span>
+                {perfStats.drawMs.toFixed(1)} ms{playing && perfStats.measuredFps > 0 ? ` · ${Math.min(120, Math.round(perfStats.measuredFps))} fps` : ''}
+              </span>
+            </span>
+            <div className="segmented scale-segmented" role="group" aria-label="Preview render scale" title={`Preview render scale (${scaleBadge})`}>
+              {(['auto', 'half', 'full'] as PreviewScale[]).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={previewScale === mode ? 'is-active' : ''}
+                  onClick={() => onPreviewScaleChange(mode)}
+                  aria-pressed={previewScale === mode}
+                >
+                  {mode === 'auto' ? 'Auto' : mode === 'half' ? '½×' : 'Full'}
+                </button>
+              ))}
+            </div>
+            <span className="meta-chip hide-narrow">
+              {info.width} × {info.height}
+            </span>
+            <button type="button" className="icon-pill" onClick={onDownloadPng} title="Download current frame as PNG">
+              <Camera size={14} strokeWidth={1.75} />
+              <span>PNG</span>
+            </button>
+          </div>
+        </header>
+      )}
 
       <div className="stage-viewport" ref={viewportRef}>
         <div className="viewport-glow" aria-hidden="true" />
@@ -297,6 +310,9 @@ export default function Stage({
           onKeyDown={handleTrackKeyDown}
         >
           <div className="scrub-rail" />
+          {isTrimmed && (
+            <div className="scrub-range" style={{ left: `${inPct}%`, width: `${Math.max(0, outPct - inPct)}%` }} />
+          )}
           <div className="scrub-fill" style={{ width: `${progress * 100}%` }} />
           {ticks.map((sec) => (
             <span key={sec} className="scrub-tick" style={{ left: `${(sec / duration) * 100}%` }} />
@@ -335,26 +351,53 @@ export default function Stage({
             </div>
           </div>
 
-          <div className="transport-right">
-            <div className="field-group">
-              <span className="field-label">FPS</span>
-              <div className="segmented" role="group" aria-label="Frame rate">
-                {[30, 60].map((value) => (
+          {!embed && (
+            <div className="transport-right">
+              <div className="field-group range-group">
+                <span className="field-label">Range</span>
+                <div className="segmented" role="group" aria-label="Export range in and out points">
                   <button
-                    key={value}
                     type="button"
-                    className={fps === value ? 'is-active' : ''}
-                    onClick={() => onFpsChange(value)}
-                    aria-pressed={fps === value}
+                    onClick={() => onInOutChange(time, Math.max(time + 0.1, outPoint))}
+                    title="Set export In point to current time"
                   >
-                    {value}
+                    In {inPoint.toFixed(1)}s
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => onInOutChange(Math.min(inPoint, time - 0.1), time)}
+                    title="Set export Out point to current time"
+                  >
+                    Out {outPoint.toFixed(1)}s
+                  </button>
+                  {isTrimmed && (
+                    <button type="button" onClick={() => onInOutChange(0, duration)} title="Reset export range">
+                      Reset
+                    </button>
+                  )}
+                </div>
               </div>
+              <span className="transport-divider" aria-hidden="true" />
+              <div className="field-group">
+                <span className="field-label">FPS</span>
+                <div className="segmented" role="group" aria-label="Frame rate">
+                  {[30, 60].map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className={fps === value ? 'is-active' : ''}
+                      onClick={() => onFpsChange(value)}
+                      aria-pressed={fps === value}
+                    >
+                      {value}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <span className="transport-divider" aria-hidden="true" />
+              <DurationField duration={duration} onChange={onDurationChange} />
             </div>
-            <span className="transport-divider" aria-hidden="true" />
-            <DurationField duration={duration} onChange={onDurationChange} />
-          </div>
+          )}
         </div>
       </div>
     </section>

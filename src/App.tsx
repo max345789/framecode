@@ -1,13 +1,31 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, ArrowUpRight, CheckCircle2, FileCode2, Play } from 'lucide-react';
 import TopBar from './components/TopBar';
 import CodeEditor, { type CodeEditorHandle } from './components/CodeEditor';
 import Stage, { type PerfStats, type PreviewScale } from './components/Stage';
-import TemplatesModal from './components/TemplatesModal';
-import ApiModal from './components/ApiModal';
-import ExportModal from './components/ExportModal';
+import type { CommandItem } from './components/CommandPalette';
 import { DEFAULT_TEMPLATE, type SceneTemplate } from './data/templates';
+import { compileSoundtrack, renderSoundtrackBuffer } from './engine/audio';
 import { ensureSceneFontsLoaded } from './engine/fonts';
+import { remixSceneCode } from './engine/remix';
+
+const TemplatesModal = lazy(() => import('./components/TemplatesModal'));
+const ApiModal = lazy(() => import('./components/ApiModal'));
+const ExportModal = lazy(() => import('./components/ExportModal'));
+const ProjectsModal = lazy(() => import('./components/ProjectsModal'));
+const CommandPalette = lazy(() => import('./components/CommandPalette'));
+import {
+  buildShareUrl,
+  createNewProject,
+  decodeSharePayload,
+  deleteProject,
+  initProjectLibrary,
+  parseProjectFile,
+  saveProject,
+  serializeProjectFile,
+  setActiveProjectId,
+  type ProjectRecord,
+} from './engine/storage';
 import {
   ASPECTS,
   clamp,
@@ -36,11 +54,16 @@ interface UiError {
   column?: number;
 }
 
-type ModalKind = 'templates' | 'api' | 'export' | null;
+type ModalKind = 'projects' | 'templates' | 'api' | 'export' | 'command' | null;
 
 const STORAGE_KEY = 'framecode.project.v1';
 const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
 const MOD_KEY = IS_MAC ? '⌘↵' : 'Ctrl↵';
+
+function isEmbedMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  return new URLSearchParams(window.location.search).get('embed') === '1';
+}
 
 function defaultProject(): ProjectState {
   return {
@@ -80,10 +103,15 @@ function toUiError(error: unknown, phase: UiError['phase']): UiError {
 }
 
 export default function App() {
+  const [embed] = useState<boolean>(() => isEmbedMode());
   const [initial] = useState<ProjectState>(() => loadProject());
+  const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [activeProjectId, setActiveId] = useState<string>('initial');
   const [title, setTitle] = useState(initial.title);
   const [code, setCode] = useState(initial.code);
   const [duration, setDuration] = useState(initial.duration);
+  const [inPoint, setInPoint] = useState(0);
+  const [outPoint, setOutPoint] = useState(initial.duration);
   const [fps, setFps] = useState(initial.fps);
   const [aspect, setAspect] = useState<AspectId>(initial.aspect);
   const [autoRun, setAutoRun] = useState(true);
@@ -103,6 +131,11 @@ export default function App() {
   const [saved, setSaved] = useState(true);
   const [modal, setModal] = useState<ModalKind>(null);
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
+  const remixStepRef = useRef(0);
+  const audioBufferRef = useRef<AudioBuffer | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const [audioRev, setAudioRev] = useState(0);
 
   const editorRef = useRef<CodeEditorHandle>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -161,12 +194,56 @@ export default function App() {
     }
   }, []);
 
-  // Initial compile as soon as the studio mounts.
+  // Initial compile + IndexedDB / share-hash hydration on mount.
   useEffect(() => {
     if (didInitRef.current) return;
     didInitRef.current = true;
     runNow(codeRef.current);
-  }, [runNow]);
+
+    let alive = true;
+    (async () => {
+      const hash = window.location.hash;
+      const match = hash.match(/#s=([A-Za-z0-9_-]+)/);
+      const { projects: lib, active } = await initProjectLibrary();
+      if (!alive) return;
+
+      let chosen = active;
+      let nextProjects = lib;
+      if (match) {
+        const shared = await decodeSharePayload(match[1]);
+        if (shared && alive) {
+          const imported = createNewProject(shared);
+          await saveProject(imported);
+          await setActiveProjectId(imported.id);
+          chosen = imported;
+          nextProjects = [imported, ...lib];
+          if (!embed) notify(`Loaded shared scene “${imported.title}”`);
+        }
+      }
+
+      setProjects(nextProjects);
+      setActiveId(chosen.id);
+      if (chosen.code !== codeRef.current || match) {
+        skipAutoRef.current = true;
+        setTitle(chosen.title);
+        setCode(chosen.code);
+        setDuration(chosen.duration);
+        durationRef.current = chosen.duration;
+        setInPoint(chosen.inPoint);
+        setOutPoint(chosen.outPoint);
+        setFps(chosen.fps);
+        setAspect(chosen.aspect);
+        runNow(chosen.code);
+      } else {
+        setInPoint(chosen.inPoint);
+        setOutPoint(chosen.outPoint);
+      }
+    })();
+
+    return () => {
+      alive = false;
+    };
+  }, [embed, notify, runNow]);
 
   useEffect(() => {
     let alive = true;
@@ -177,6 +254,64 @@ export default function App() {
       alive = false;
     };
   }, []);
+
+  // Render optional soundtrack(audio, env) buffer whenever compiled scene/duration/fps/aspect change.
+  useEffect(() => {
+    let cancelled = false;
+    const soundRunner = compileSoundtrack(codeRef.current);
+    if (!soundRunner) {
+      audioBufferRef.current = null;
+      setAudioRev((v) => v + 1);
+      return;
+    }
+    renderSoundtrackBuffer(soundRunner, duration, fps, aspect)
+      .then((buf) => {
+        if (cancelled) return;
+        audioBufferRef.current = buf;
+        setAudioRev((v) => v + 1);
+      })
+      .catch(() => {
+        if (!cancelled) audioBufferRef.current = null;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [compiledRev, duration, fps, aspect]);
+
+  // Sync Web Audio preview playback with timeline play/pause state.
+  useEffect(() => {
+    const stopCurrent = () => {
+      if (audioSourceRef.current) {
+        try {
+          audioSourceRef.current.stop();
+        } catch {
+          // Ignore if already stopped.
+        }
+        audioSourceRef.current.disconnect();
+        audioSourceRef.current = null;
+      }
+    };
+
+    stopCurrent();
+    const buf = audioBufferRef.current;
+    if (!playing || !buf || typeof AudioContext === 'undefined') return;
+
+    const ctx = audioCtxRef.current ?? new AudioContext();
+    audioCtxRef.current = ctx;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = loop;
+    src.connect(ctx.destination);
+    const offset = clamp(timeRef.current, 0, Math.max(0, buf.duration - 0.01));
+    src.start(0, offset);
+    audioSourceRef.current = src;
+
+    return stopCurrent;
+  }, [playing, loop, audioRev]);
 
   // Debounced auto-run when the scene code changes.
   useEffect(() => {
@@ -286,7 +421,7 @@ export default function App() {
     return () => cancelAnimationFrame(raf);
   }, [playing]);
 
-  // Debounced persistence to localStorage.
+  // Debounced persistence to IndexedDB + legacy localStorage.
   useEffect(() => {
     if (firstSaveRef.current) {
       firstSaveRef.current = false;
@@ -294,16 +429,54 @@ export default function App() {
     }
     setSaved(false);
     const timer = window.setTimeout(() => {
+      let thumbnail: string | undefined;
+      try {
+        const canvas = previewCanvasRef.current;
+        if (canvas && canvas.width > 0 && canvas.height > 0) {
+          const thumb = document.createElement('canvas');
+          thumb.width = 240;
+          thumb.height = Math.round((240 * canvas.height) / canvas.width);
+          const tctx = thumb.getContext('2d');
+          if (tctx) {
+            tctx.drawImage(canvas, 0, 0, thumb.width, thumb.height);
+            thumbnail = thumb.toDataURL('image/jpeg', 0.72);
+          }
+        }
+      } catch {
+        // Ignore thumbnail capture errors.
+      }
+
+      const record: ProjectRecord = {
+        id: activeProjectId,
+        title,
+        code,
+        duration,
+        fps,
+        aspect,
+        inPoint,
+        outPoint,
+        thumbnail,
+        updatedAt: Date.now(),
+      };
+
+      saveProject(record).then(() => {
+        setProjects((prev) => {
+          const exists = prev.some((p) => p.id === record.id);
+          const next = exists ? prev.map((p) => (p.id === record.id ? record : p)) : [record, ...prev];
+          return [...next].sort((a, b) => b.updatedAt - a.updatedAt);
+        });
+        setSaved(true);
+      });
+
       try {
         const payload: ProjectState = { title, code, duration, fps, aspect };
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
       } catch {
         // Storage can be unavailable in private modes; keep the session working.
       }
-      setSaved(true);
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [title, code, duration, fps, aspect]);
+  }, [activeProjectId, title, code, duration, fps, aspect, inPoint, outPoint]);
 
   useEffect(() => {
     return () => {
@@ -350,9 +523,11 @@ export default function App() {
       const safe = clamp(next, 1, 30);
       setDuration(safe);
       durationRef.current = safe;
+      setInPoint((prev) => Math.min(prev, Math.max(0, safe - 0.1)));
+      setOutPoint((prev) => (prev >= duration - 0.05 || prev > safe ? safe : prev));
       if (timeRef.current > safe) seekTo(safe);
     },
-    [seekTo],
+    [duration, seekTo],
   );
 
   const handleAspectChange = useCallback((next: AspectId) => {
@@ -409,6 +584,8 @@ export default function App() {
       setCode(template.code);
       setDuration(template.duration);
       durationRef.current = template.duration;
+      setInPoint(0);
+      setOutPoint(template.duration);
       setFps(template.fps);
       setLoop(true);
       loopRef.current = true;
@@ -423,10 +600,153 @@ export default function App() {
     [notify, runNow],
   );
 
-  // Global shortcuts: Space plays/pauses, Mod+Enter runs the scene.
+  const loadProjectRecord = useCallback(
+    async (proj: ProjectRecord) => {
+      skipAutoRef.current = true;
+      if (autoTimerRef.current !== null) {
+        window.clearTimeout(autoTimerRef.current);
+        autoTimerRef.current = null;
+      }
+      setPending(false);
+      setActiveId(proj.id);
+      await setActiveProjectId(proj.id);
+      setTitle(proj.title);
+      setCode(proj.code);
+      setDuration(proj.duration);
+      durationRef.current = proj.duration;
+      setInPoint(proj.inPoint);
+      setOutPoint(proj.outPoint);
+      setFps(proj.fps);
+      setAspect(proj.aspect);
+      timeRef.current = 0;
+      setTime(0);
+      runNow(proj.code);
+      setModal(null);
+      setPlaying(true);
+    },
+    [runNow],
+  );
+
+  const handleCreateProject = useCallback(async () => {
+    const created = createNewProject({ title: 'Untitled scene' });
+    await saveProject(created);
+    setProjects((prev) => [created, ...prev]);
+    await loadProjectRecord(created);
+    notify('New project created');
+  }, [loadProjectRecord, notify]);
+
+  const handleDuplicateProject = useCallback(
+    async (proj: ProjectRecord) => {
+      const copy = createNewProject({
+        ...proj,
+        id: undefined,
+        title: `${proj.title} copy`.slice(0, 48),
+      });
+      await saveProject(copy);
+      setProjects((prev) => [copy, ...prev]);
+      await loadProjectRecord(copy);
+      notify(`Duplicated “${proj.title}”`);
+    },
+    [loadProjectRecord, notify],
+  );
+
+  const handleDeleteProject = useCallback(
+    async (id: string) => {
+      await deleteProject(id);
+      const remaining = projects.filter((p) => p.id !== id);
+      setProjects(remaining);
+      if (id === activeProjectId && remaining.length > 0) {
+        await loadProjectRecord(remaining[0]);
+      }
+      notify('Project deleted');
+    },
+    [activeProjectId, loadProjectRecord, notify, projects],
+  );
+
+  const handleExportJson = useCallback(
+    (proj: ProjectRecord) => {
+      const json = serializeProjectFile(proj);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${formatFileStem(proj.title)}.framecode.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      notify('Exported .framecode.json');
+    },
+    [notify],
+  );
+
+  const handleImportJson = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const parsed = parseProjectFile(text);
+        const imported = createNewProject(parsed);
+        await saveProject(imported);
+        setProjects((prev) => [imported, ...prev]);
+        await loadProjectRecord(imported);
+        notify(`Imported “${imported.title}”`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not import file');
+      }
+    },
+    [loadProjectRecord, notify],
+  );
+
+  const handleShare = useCallback(async () => {
+    try {
+      const url = await buildShareUrl({ title, code, duration, fps, aspect, inPoint, outPoint });
+      window.history.replaceState(null, '', url);
+      await navigator.clipboard?.writeText(url);
+      notify('Share link copied to clipboard');
+    } catch {
+      notify('Share link updated in URL bar');
+    }
+  }, [aspect, code, duration, fps, inPoint, notify, outPoint, title]);
+
+  const handleRemix = useCallback(() => {
+    remixStepRef.current += 1;
+    const remixed = remixSceneCode(codeRef.current, remixStepRef.current);
+    skipAutoRef.current = true;
+    setCode(remixed);
+    runNow(remixed);
+    notify('Remixed palette & seed');
+  }, [notify, runNow]);
+
+  const commands = useMemo<CommandItem[]>(
+    () => [
+      { id: 'run', label: 'Run scene', shortcut: MOD_KEY, run: handleRun },
+      { id: 'play', label: playing ? 'Pause playback' : 'Play playback', shortcut: 'Space', run: handleTogglePlay },
+      { id: 'export', label: 'Export video / GIF / PNG ZIP', run: () => openModal('export') },
+      { id: 'templates', label: 'Open template library', run: () => openModal('templates') },
+      { id: 'projects', label: 'Open project library', run: () => openModal('projects') },
+      { id: 'remix', label: 'Remix palette & seed', run: handleRemix },
+      { id: 'share', label: 'Copy shareable link', run: handleShare },
+      { id: 'png', label: 'Download PNG snapshot', run: handleDownloadPng },
+      { id: 'api', label: 'Open Scene API reference', run: () => openModal('api') },
+      { id: 'aspect-16-9', label: 'Aspect ratio: 16:9', hint: '1920 × 1080', run: () => handleAspectChange('16:9') },
+      { id: 'aspect-4-5', label: 'Aspect ratio: 4:5', hint: '1080 × 1350', run: () => handleAspectChange('4:5') },
+      { id: 'aspect-1-1', label: 'Aspect ratio: 1:1', hint: '1080 × 1080', run: () => handleAspectChange('1:1') },
+      { id: 'aspect-9-16', label: 'Aspect ratio: 9:16', hint: '1080 × 1920', run: () => handleAspectChange('9:16') },
+      { id: 'autorun', label: autoRun ? 'Disable Auto-run' : 'Enable Auto-run', run: () => setAutoRun((v) => !v) },
+    ],
+    [autoRun, handleAspectChange, handleDownloadPng, handleRemix, handleRun, handleShare, handleTogglePlay, openModal, playing],
+  );
+
+  // Global shortcuts: Space plays/pauses, Mod+Enter runs the scene, Mod+K opens command palette.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat) return;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        if (modal === 'command') closeModal();
+        else if (modal === null) openModal('command');
+        return;
+      }
       const target = event.target instanceof HTMLElement ? event.target : null;
       const inEditor = !!target?.closest('.cm-editor');
       const inField = !!target?.closest('input, textarea, select, [contenteditable="true"], .cm-editor');
@@ -451,28 +771,34 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modal, handleRun, handleTogglePlay, handleStepFrame]);
+  }, [modal, closeModal, openModal, handleRun, handleTogglePlay, handleStepFrame]);
 
   const warningLines = useMemo(() => warnings.map((w) => w.line), [warnings]);
   const statusKind: 'error' | 'pending' | 'live' = error ? 'error' : pending ? 'pending' : 'live';
   const statusLabel = error ? 'Error' : pending ? 'Updating' : 'Live';
 
   return (
-    <div className="app">
-      <TopBar
-        title={title}
-        onTitleChange={setTitle}
-        aspect={aspect}
-        onAspectChange={handleAspectChange}
-        onOpenTemplates={() => openModal('templates')}
-        onOpenApi={() => openModal('api')}
-        onOpenExport={() => openModal('export')}
-        saved={saved}
-        exportBlocked={error !== null}
-      />
+    <div className={`app ${embed ? 'is-embed' : ''}`}>
+      {!embed && (
+        <TopBar
+          title={title}
+          onTitleChange={setTitle}
+          aspect={aspect}
+          onAspectChange={handleAspectChange}
+          onOpenProjects={() => openModal('projects')}
+          onOpenTemplates={() => openModal('templates')}
+          onOpenApi={() => openModal('api')}
+          onRemix={handleRemix}
+          onShare={handleShare}
+          onOpenExport={() => openModal('export')}
+          saved={saved}
+          exportBlocked={error !== null}
+        />
+      )}
 
-      <main className="workspace">
-        <section className="editor-card" aria-label="Scene code editor">
+      <main className={`workspace ${embed ? 'is-embed' : ''}`}>
+        {!embed && (
+          <section className="editor-card" aria-label="Scene code editor">
           <header className="editor-top">
             <div className="editor-tab">
               <FileCode2 size={14} strokeWidth={2} />
@@ -577,20 +903,28 @@ export default function App() {
               <span>JavaScript</span>
             </div>
           </footer>
-        </section>
+          </section>
+        )}
 
         <Stage
           canvasRef={previewCanvasRef}
           aspect={aspect}
           time={time}
           duration={duration}
+          inPoint={inPoint}
+          outPoint={outPoint}
           fps={fps}
           playing={playing}
           loop={loop}
           errorActive={error !== null}
+          embed={embed}
           previewScale={previewScale}
           perfStats={perfStats}
           onPreviewScaleChange={setPreviewScale}
+          onInOutChange={(nextIn, nextOut) => {
+            setInPoint(clamp(nextIn, 0, Math.max(0, duration - 0.1)));
+            setOutPoint(clamp(nextOut, 0.1, duration));
+          }}
           onTogglePlay={handleTogglePlay}
           onSeek={seekTo}
           onScrubStart={handleScrubStart}
@@ -603,19 +937,37 @@ export default function App() {
         />
       </main>
 
-      {modal === 'templates' && <TemplatesModal onClose={closeModal} onSelect={applyTemplate} />}
-      {modal === 'api' && <ApiModal onClose={closeModal} />}
-      {modal === 'export' && (
-        <ExportModal
-          code={code}
-          title={title}
-          aspect={aspect}
-          onAspectChange={handleAspectChange}
-          duration={duration}
-          projectFps={fps}
-          onClose={closeModal}
-        />
-      )}
+      <Suspense fallback={null}>
+        {modal === 'projects' && (
+          <ProjectsModal
+            projects={projects}
+            activeId={activeProjectId}
+            onSelect={loadProjectRecord}
+            onCreate={handleCreateProject}
+            onDuplicate={handleDuplicateProject}
+            onDelete={handleDeleteProject}
+            onExportJson={handleExportJson}
+            onImportJson={handleImportJson}
+            onClose={closeModal}
+          />
+        )}
+        {modal === 'templates' && <TemplatesModal onClose={closeModal} onSelect={applyTemplate} />}
+        {modal === 'api' && <ApiModal onClose={closeModal} />}
+        {modal === 'export' && (
+          <ExportModal
+            code={code}
+            title={title}
+            aspect={aspect}
+            onAspectChange={handleAspectChange}
+            duration={duration}
+            inPoint={inPoint}
+            outPoint={outPoint}
+            projectFps={fps}
+            onClose={closeModal}
+          />
+        )}
+        {modal === 'command' && <CommandPalette commands={commands} onClose={closeModal} />}
+      </Suspense>
 
       {toast && (
         <div className="toast" key={toast.id} role="status">

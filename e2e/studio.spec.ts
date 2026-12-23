@@ -22,12 +22,33 @@ test.describe('Framecode studio', () => {
     await page.getByRole('button', { name: '4:5' }).click();
     await expect(page.getByText('1080 × 1350')).toBeVisible();
 
-    // Open Templates modal and load another template.
+    // Open Templates modal, search, and load another template.
     await page.getByRole('button', { name: 'Templates' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
+    await page.getByLabel('Search templates').fill('Tidal');
     await page.getByRole('button', { name: /Tidal/i }).click();
     await expect(page.getByRole('dialog')).toBeHidden();
     await expect(page.getByLabel('Project title')).toHaveValue('Tidal');
+
+    // Open Projects modal and create a new project.
+    await page.getByRole('button', { name: 'Projects' }).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.getByRole('button', { name: /New project/i }).click();
+    await expect(page.getByRole('dialog')).toBeHidden();
+    await expect(page.getByLabel('Project title')).toHaveValue('Untitled scene');
+    // Open Command Palette via Ctrl/Cmd+K and trigger Remix.
+    await page.keyboard.press('ControlOrMeta+k');
+    await expect(page.getByLabel('Command palette search')).toBeVisible();
+    await page.getByLabel('Command palette search').fill('Remix');
+    await page.getByRole('option', { name: /Remix palette/i }).click();
+    await expect(page.getByRole('status')).toContainText('Remixed');
+  });
+
+  test('supports clean embed=1 playback mode', async ({ page }) => {
+    await page.goto('/?embed=1');
+    await expect(page.locator('canvas.preview-canvas')).toBeVisible();
+    await expect(page.locator('.editor-card')).toHaveCount(0);
+    await expect(page.locator('.topbar')).toHaveCount(0);
   });
 
   test('shows Acorn syntax error line/col, jumps on click, and warns on Math.random()', async ({ page }) => {

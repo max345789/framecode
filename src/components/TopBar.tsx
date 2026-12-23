@@ -1,4 +1,4 @@
-import { Braces, Check, Download, LayoutGrid } from 'lucide-react';
+import { Braces, Check, Download, FolderOpen, LayoutGrid, Share2, Shuffle } from 'lucide-react';
 import { ASPECTS, type AspectId } from '../engine/runtime';
 
 interface TopBarProps {
@@ -6,8 +6,11 @@ interface TopBarProps {
   onTitleChange: (title: string) => void;
   aspect: AspectId;
   onAspectChange: (aspect: AspectId) => void;
+  onOpenProjects: () => void;
   onOpenTemplates: () => void;
   onOpenApi: () => void;
+  onRemix: () => void;
+  onShare: () => void;
   onOpenExport: () => void;
   saved: boolean;
   exportBlocked: boolean;
@@ -44,8 +47,11 @@ export default function TopBar({
   onTitleChange,
   aspect,
   onAspectChange,
+  onOpenProjects,
   onOpenTemplates,
   onOpenApi,
+  onRemix,
+  onShare,
   onOpenExport,
   saved,
   exportBlocked,
@@ -94,6 +100,10 @@ export default function TopBar({
       </div>
 
       <div className="topbar-right">
+        <button type="button" className="btn btn-ghost topbar-action" onClick={onOpenProjects} aria-label="Projects" title="Project library">
+          <FolderOpen size={16} strokeWidth={1.75} />
+          <span className="action-label">Projects</span>
+        </button>
         <button type="button" className="btn btn-ghost topbar-action" onClick={onOpenApi} aria-label="API reference" title="Scene API reference">
           <Braces size={16} strokeWidth={1.75} />
           <span className="action-label">API</span>
@@ -101,6 +111,14 @@ export default function TopBar({
         <button type="button" className="btn btn-ghost topbar-action" onClick={onOpenTemplates} aria-label="Templates" title="Template library">
           <LayoutGrid size={16} strokeWidth={1.75} />
           <span className="action-label">Templates</span>
+        </button>
+        <button type="button" className="btn btn-ghost topbar-action" onClick={onRemix} aria-label="Remix palette" title="Remix scene colors & seed">
+          <Shuffle size={16} strokeWidth={1.75} />
+          <span className="action-label">Remix</span>
+        </button>
+        <button type="button" className="btn btn-ghost topbar-action" onClick={onShare} aria-label="Share link" title="Copy shareable URL">
+          <Share2 size={16} strokeWidth={1.75} />
+          <span className="action-label">Share</span>
         </button>
         <button
           type="button"

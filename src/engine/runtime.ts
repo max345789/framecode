@@ -27,7 +27,9 @@ export interface SceneEnv {
   height: number;
 }
 
-export type SceneRunner = (ctx: CanvasRenderingContext2D, w: number, h: number, t: number, env: SceneEnv) => void;
+export type AnyCanvasContext2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
+export type SceneRunner = (ctx: AnyCanvasContext2D, w: number, h: number, t: number, env: SceneEnv) => void;
 
 export type EaseFn = (t: number, overshoot?: number) => number;
 
@@ -132,17 +134,27 @@ export function rng(seed = 1): () => number {
   };
 }
 
-const grainTiles = new Map<number, HTMLCanvasElement>();
+type GrainCanvas = HTMLCanvasElement | OffscreenCanvas;
+const grainTiles = new Map<number, GrainCanvas>();
 
-function getGrainTile(seed: number): HTMLCanvasElement {
+function createTileCanvas(size: number): GrainCanvas {
+  if (typeof OffscreenCanvas !== 'undefined') {
+    return new OffscreenCanvas(size, size);
+  }
+  const el = document.createElement('canvas');
+  el.width = size;
+  el.height = size;
+  return el;
+}
+
+function getGrainTile(seed: number): GrainCanvas {
   const key = seed % 17;
   const cached = grainTiles.get(key);
   if (cached) return cached;
   const size = 180;
-  const tile = document.createElement('canvas');
-  tile.width = size;
-  tile.height = size;
-  const tctx = tile.getContext('2d')!;
+  const tile = createTileCanvas(size);
+  const tctx = tile.getContext('2d') as AnyCanvasContext2D | null;
+  if (!tctx) return tile;
   const image = tctx.createImageData(size, size);
   const random = rng(key * 7919 + 13);
   for (let i = 0; i < image.data.length; i += 4) {
@@ -158,9 +170,9 @@ function getGrainTile(seed: number): HTMLCanvasElement {
 }
 
 /** Film-grain overlay. `opacity` ~0.04–0.10, `seed` changes the pattern. */
-export function grain(ctx: CanvasRenderingContext2D, w: number, h: number, opacity = 0.07, seed = 1) {
+export function grain(ctx: AnyCanvasContext2D, w: number, h: number, opacity = 0.07, seed = 1) {
   const tile = getGrainTile(seed);
-  const pattern = ctx.createPattern(tile, 'repeat');
+  const pattern = ctx.createPattern(tile as CanvasImageSource, 'repeat');
   if (!pattern) return;
   ctx.save();
   ctx.globalAlpha = clampNum(opacity, 0, 1);
@@ -370,8 +382,24 @@ export function snapTimeToFrame(time: number, fps: number, duration: number): nu
   return clampNum(frame / safeFps, 0, safeDuration);
 }
 
+export function normalizeExportRange(
+  inPoint: number | undefined,
+  outPoint: number | undefined,
+  duration: number,
+): { startTime: number; endTime: number; rangeDuration: number } {
+  const safeDuration = Math.max(0.1, duration);
+  const startTime = clampNum(typeof inPoint === 'number' && Number.isFinite(inPoint) ? inPoint : 0, 0, safeDuration);
+  const rawEnd = typeof outPoint === 'number' && Number.isFinite(outPoint) ? outPoint : safeDuration;
+  const endTime = clampNum(Math.max(startTime + 0.1, rawEnd), 0, safeDuration);
+  return {
+    startTime,
+    endTime,
+    rangeDuration: Math.max(0.1, endTime - startTime),
+  };
+}
+
 export function drawScene(
-  ctx: CanvasRenderingContext2D,
+  ctx: AnyCanvasContext2D,
   width: number,
   height: number,
   time: number,

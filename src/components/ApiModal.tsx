@@ -88,13 +88,28 @@ ctx.fill();`}</code>
             exports draw each frame independently, so time-based code is what makes MP4 rendering frame-accurate.
           </p>
         </section>
+
+        <section className="api-section">
+          <h3 className="api-heading">Optional soundtrack — <code className="api-heading-code">soundtrack(audio, env)</code></h3>
+          <pre className="api-code">
+            <code>{`function soundtrack(audio, env) {
+  audio.tone(220, 0, 0.4, { type: 'triangle', gain: 0.25, glideTo: 440 });
+  audio.noise(0.5, 0.15, { gain: 0.12, filter: 1400 });
+}`}</code>
+          </pre>
+          <p className="api-note">
+            Deterministic Web Audio events are synthesized offline, synced to timeline playback, and muxed as AAC (MP4)
+            or Opus (WebM).
+          </p>
+        </section>
       </div>
 
       <footer className="api-footer">
         <div className="shortcut-list">
-          <span className="shortcut-title"><Keyboard size={14} strokeWidth={2} /> Shortcuts</span>
+          <span className="shortcut-title"><Keyboard size={14} strokeWidth={1.75} /> Shortcuts</span>
           <span className="shortcut"><kbd>Space</kbd> play / pause</span>
           <span className="shortcut"><kbd>Ctrl/⌘</kbd><kbd>↵</kbd> run code</span>
+          <span className="shortcut"><kbd>Ctrl/⌘</kbd><kbd>K</kbd> command palette</span>
           <span className="shortcut"><kbd>←</kbd><kbd>→</kbd> step frame on timeline</span>
         </div>
         <button type="button" className="btn btn-primary" onClick={onClose}>

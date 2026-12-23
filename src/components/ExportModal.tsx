@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Check, Clapperboard, Download, Film, Globe2, Lock, RotateCcw, Sparkles, X } from 'lucide-react';
+import { AlertTriangle, Check, Clapperboard, Download, FileArchive, Film, Globe2, Image as ImageIcon, Lock, RotateCcw, Sparkles, X } from 'lucide-react';
 import Modal from './Modal';
-import { compileScene, formatBytes, type AspectId } from '../engine/runtime';
+import { compileScene, formatBytes, normalizeExportRange, type AspectId } from '../engine/runtime';
 import {
   defaultBitrate,
   exportDimensions,
@@ -24,6 +24,8 @@ interface ExportModalProps {
   aspect: AspectId;
   onAspectChange: (aspect: AspectId) => void;
   duration: number;
+  inPoint: number;
+  outPoint: number;
   projectFps: number;
   onClose: () => void;
 }
@@ -56,9 +58,19 @@ const FORMAT_META: Record<ExportFormat, { label: string; codec: string; blurb: s
     codec: 'VP9',
     blurb: 'Open format, efficient compression, perfect for the web.',
   },
+  gif: {
+    label: 'GIF',
+    codec: 'GIF89a',
+    blurb: 'Looping animated GIF (up to 24 fps) for docs and chats.',
+  },
+  'png-zip': {
+    label: 'PNG Sequence',
+    codec: 'ZIP',
+    blurb: 'Lossless frame-by-frame PNGs packaged in a ZIP archive.',
+  },
 };
 
-export default function ExportModal({ code, title, aspect, onAspectChange, duration, projectFps, onClose }: ExportModalProps) {
+export default function ExportModal({ code, title, aspect, onAspectChange, duration, inPoint, outPoint, projectFps, onClose }: ExportModalProps) {
   const [format, setFormat] = useState<ExportFormat>('mp4');
   const [fps, setFps] = useState(projectFps);
   const [scale, setScale] = useState(1);
@@ -75,7 +87,9 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
   const abortRef = useRef<AbortController | null>(null);
 
   const dims = useMemo(() => exportDimensions(aspect, scale), [aspect, scale]);
-  const totalFrames = Math.max(1, Math.round(duration * fps));
+  const range = useMemo(() => normalizeExportRange(inPoint, outPoint, duration), [inPoint, outPoint, duration]);
+  const isTrimmed = range.startTime > 0.01 || range.endTime < duration - 0.01;
+  const totalFrames = Math.max(1, Math.round(range.rangeDuration * fps));
   const targetBitrate = useMemo(() => defaultBitrate(dims.width, dims.height, fps, quality), [dims.width, dims.height, fps, quality]);
 
   const applyPlatformPreset = (preset: PlatformPreset) => {
@@ -105,6 +119,8 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
           setCaps({
             mp4: { supported: false, engine: 'none' },
             webm: { supported: false, engine: 'none' },
+            gif: { supported: true, engine: 'canvas' },
+            'png-zip': { supported: true, engine: 'canvas' },
           });
         }
       });
@@ -152,12 +168,15 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
       const runner = compileScene(code);
       const output = await exportVideo({
         runner,
+        code,
         title,
         aspect,
         width: dims.width,
         height: dims.height,
         fps,
         duration,
+        inPoint: range.startTime,
+        outPoint: range.endTime,
         format,
         quality,
         hardwareAcceleration: hwAccel,
@@ -252,11 +271,21 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
                 <span className="export-label">Format</span>
                 <span className="export-hint">Pick what fits where the video is going.</span>
               </div>
-              <div className="format-grid" role="radiogroup" aria-label="Video format">
-                {(['mp4', 'webm'] as ExportFormat[]).map((item) => {
+              <div className="format-grid format-grid-2" role="radiogroup" aria-label="Video format">
+                {(['mp4', 'webm', 'gif', 'png-zip'] as ExportFormat[]).map((item) => {
                   const meta = FORMAT_META[item];
                   const supported = caps ? caps[item].supported : true;
                   const selected = format === item;
+                  const icon =
+                    item === 'mp4' ? (
+                      <Film size={18} strokeWidth={1.75} />
+                    ) : item === 'webm' ? (
+                      <Globe2 size={18} strokeWidth={1.75} />
+                    ) : item === 'gif' ? (
+                      <ImageIcon size={18} strokeWidth={1.75} />
+                    ) : (
+                      <FileArchive size={18} strokeWidth={1.75} />
+                    );
                   return (
                     <button
                       key={item}
@@ -268,7 +297,7 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
                       onClick={() => setFormat(item)}
                     >
                       <span className="option-radio" aria-hidden="true" />
-                      <span className="option-icon">{item === 'mp4' ? <Film size={18} strokeWidth={1.9} /> : <Globe2 size={18} strokeWidth={1.9} />}</span>
+                      <span className="option-icon">{icon}</span>
                       <span className="option-copy">
                         <span className="option-title-row">
                           <span className="option-title">{meta.label}</span>
@@ -412,8 +441,12 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
           <footer className="export-footer">
             <div className="export-summary">
               <div className="summary-cell">
-                <span className="summary-label">Duration</span>
-                <span className="summary-value">{duration.toFixed(1)}s</span>
+                <span className="summary-label">{isTrimmed ? 'Export range' : 'Duration'}</span>
+                <span className="summary-value">
+                  {isTrimmed
+                    ? `${range.startTime.toFixed(1)}s – ${range.endTime.toFixed(1)}s (${range.rangeDuration.toFixed(1)}s)`
+                    : `${duration.toFixed(1)}s`}
+                </span>
               </div>
               <div className="summary-cell">
                 <span className="summary-label">Frames</span>
@@ -529,9 +562,15 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
             </div>
           </div>
 
-          <div className="result-preview">
-            <video src={videoUrl} controls autoPlay loop muted playsInline />
-          </div>
+          {result.format === 'gif' ? (
+            <div className="result-preview">
+              <img src={videoUrl} alt="Exported GIF preview" style={{ maxWidth: '100%', maxHeight: 300, borderRadius: 8 }} />
+            </div>
+          ) : result.format === 'png-zip' ? null : (
+            <div className="result-preview">
+              <video src={videoUrl} controls autoPlay loop muted playsInline />
+            </div>
+          )}
 
           <div className="result-meta">
             <div className="summary-cell">
@@ -544,7 +583,7 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
             </div>
             <div className="summary-cell">
               <span className="summary-label">Format</span>
-              <span className="summary-value">{result.format.toUpperCase()} · {result.mimeType.includes('mp4') ? 'H.264' : 'VP9'}</span>
+              <span className="summary-value">{FORMAT_META[result.format].label} · {FORMAT_META[result.format].codec}</span>
             </div>
             <div className="summary-cell">
               <span className="summary-label">Frame rate</span>

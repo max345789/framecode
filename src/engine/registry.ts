@@ -197,4 +197,10 @@ export const SCENE_SNIPPETS: SnippetDoc[] = [
     description: 'Circular orbit around the canvas center using TAU.',
     template: `const angle = env.progress * TAU;\nconst radius = Math.min(w, h) * \${1:0.24};\nconst x = w / 2 + Math.cos(angle) * radius;\nconst y = h / 2 + Math.sin(angle) * radius;\nctx.fillStyle = '\${2:#FF6736}';\nctx.beginPath();\nctx.arc(x, y, \${3:24}, 0, TAU);\nctx.fill();`,
   },
+  {
+    label: 'soundtrack',
+    detail: 'snippet · deterministic Web Audio track',
+    description: 'Define an optional soundtrack(audio, env) function synced to export & preview.',
+    template: `function soundtrack(audio, env) {\n  audio.tone(\${1:220}, 0, 0.4, { type: 'triangle', gain: 0.25 });\n  audio.noise(\${2:0.5}, 0.15, { gain: 0.12, filter: 1400 });\n}`,
+  },
 ];

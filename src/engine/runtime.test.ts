@@ -8,6 +8,7 @@ import {
   formatFileStem,
   formatTime,
   lerp,
+  normalizeExportRange,
   rng,
   SceneError,
   snapTimeToFrame,
@@ -92,5 +93,19 @@ function render(ctx, w, h, t, env) {
     expect(formatTime(65.5)).toBe('01:05.50');
     expect(formatBytes(1536)).toBe('2 KB');
     expect(formatFileStem('  Bloom & Glow! ')).toBe('bloom-glow');
+  });
+
+  it('normalizes in/out export ranges safely', () => {
+    expect(normalizeExportRange(1.5, 4.5, 8)).toEqual({
+      startTime: 1.5,
+      endTime: 4.5,
+      rangeDuration: 3,
+    });
+    expect(normalizeExportRange(undefined, undefined, 6)).toEqual({
+      startTime: 0,
+      endTime: 6,
+      rangeDuration: 6,
+    });
+    expect(normalizeExportRange(5, 2, 6).rangeDuration).toBeGreaterThanOrEqual(0.1);
   });
 });

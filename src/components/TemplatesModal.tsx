@@ -1,7 +1,7 @@
-import { useEffect, useRef } from 'react';
-import { ArrowUpRight, Sparkles } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUpRight, Search, Sparkles } from 'lucide-react';
 import Modal from './Modal';
-import { TEMPLATES, type SceneTemplate } from '../data/templates';
+import { TEMPLATE_CATEGORIES, TEMPLATES, type SceneTemplate, type TemplateCategory } from '../data/templates';
 import { compileScene, drawScene, type SceneRunner } from '../engine/runtime';
 
 const OFFSETS: Record<string, number> = {
@@ -9,6 +9,12 @@ const OFFSETS: Record<string, number> = {
   orbital: 2.7,
   bloom: 2.5,
   tidal: 2.8,
+  'pulse-spectrum': 1.4,
+  'metric-reveal': 2.2,
+  'code-type-on': 2.6,
+  'iso-grid': 1.2,
+  'silk-ribbon': 1.6,
+  'film-leader': 0.4,
 };
 
 const PREVIEW_W = 640;
@@ -63,22 +69,64 @@ interface TemplatesModalProps {
 }
 
 export default function TemplatesModal({ onClose, onSelect }: TemplatesModalProps) {
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState<TemplateCategory | 'All'>('All');
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return TEMPLATES.filter((item) => {
+      if (category !== 'All' && item.category !== category) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.tagline.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q) ||
+        item.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [query, category]);
+
   return (
     <Modal onClose={onClose} labelledBy="templates-title" className="templates-modal">
       <header className="modal-head">
         <div className="modal-eyebrow">
-          <Sparkles size={13} strokeWidth={2.2} />
+          <Sparkles size={13} strokeWidth={1.75} />
           Template library
         </div>
         <h2 id="templates-title">Start from a moving idea</h2>
         <p>
-          Four ready-to-render scenes written in plain canvas JavaScript. Pick one, make it yours, then export it as a
-          video.
+          {TEMPLATES.length} ready-to-render scenes written in plain canvas JavaScript. Pick one, make it yours, then
+          export it as a video.
         </p>
       </header>
 
+      <div className="template-toolbar">
+        <div className="template-search">
+          <Search size={14} strokeWidth={1.75} />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search templates"
+            aria-label="Search templates"
+          />
+        </div>
+        <div className="template-cats" role="group" aria-label="Filter by category">
+          {(['All', ...TEMPLATE_CATEGORIES] as const).map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              className={`preset-chip ${category === cat ? 'is-active' : ''}`}
+              onClick={() => setCategory(cat)}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div className="template-grid">
-        {TEMPLATES.map((template) => (
+        {filtered.map((template) => (
           <button
             key={template.id}
             type="button"
@@ -92,7 +140,7 @@ export default function TemplatesModal({ onClose, onSelect }: TemplatesModalProp
                 {template.duration}s · {template.fps} fps
               </span>
               <span className="template-play" aria-hidden="true">
-                Use template <ArrowUpRight size={14} strokeWidth={2.4} />
+                Use template <ArrowUpRight size={14} strokeWidth={1.75} />
               </span>
             </span>
             <span className="template-info">
@@ -111,6 +159,7 @@ export default function TemplatesModal({ onClose, onSelect }: TemplatesModalProp
             </span>
           </button>
         ))}
+        {filtered.length === 0 && <p className="template-empty">No templates match “{query}”.</p>}
       </div>
 
       <p className="modal-footnote">Every template is plain canvas JavaScript — no dependencies, no build step.</p>
