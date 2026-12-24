@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, Clapperboard, Download, FileArchive, Film, Globe2, Image as ImageIcon, Lock, RotateCcw, Sparkles, X } from 'lucide-react';
 import Modal from './Modal';
-import { compileScene, formatBytes, normalizeExportRange, type AspectId } from '../engine/runtime';
+import { compileScene, formatBytes, formatFileStem, normalizeExportRange, type AspectId } from '../engine/runtime';
 import {
   defaultBitrate,
   exportDimensions,
@@ -88,6 +88,8 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
 
   const dims = useMemo(() => exportDimensions(aspect, scale), [aspect, scale]);
   const range = useMemo(() => normalizeExportRange(inPoint, outPoint, duration), [inPoint, outPoint, duration]);
+  const canStreamToDisk = typeof window !== 'undefined' && 'showSaveFilePicker' in window;
+  const [streamToDisk, setStreamToDisk] = useState(() => range.rangeDuration > 60 && canStreamToDisk);
   const isTrimmed = range.startTime > 0.01 || range.endTime < duration - 0.01;
   const totalFrames = Math.max(1, Math.round(range.rangeDuration * fps));
   const targetBitrate = useMemo(() => defaultBitrate(dims.width, dims.height, fps, quality), [dims.width, dims.height, fps, quality]);
@@ -154,6 +156,29 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
 
   const handleRender = async () => {
     if (rendering || !caps || !caps[format].supported) return;
+
+    let writableStream: FileSystemWritableFileStream | undefined;
+    if (streamToDisk && canStreamToDisk && (format === 'mp4' || format === 'webm')) {
+      try {
+        const stem = formatFileStem(title);
+        const picker = window as unknown as {
+          showSaveFilePicker: (opts: unknown) => Promise<FileSystemFileHandle>;
+        };
+        const handle = await picker.showSaveFilePicker({
+          suggestedName: `${stem}-${dims.width}x${dims.height}.${format}`,
+          types: [
+            {
+              description: format === 'mp4' ? 'MP4 Video' : 'WebM Video',
+              accept: { [format === 'mp4' ? 'video/mp4' : 'video/webm']: [`.${format}`] },
+            },
+          ],
+        });
+        writableStream = await handle.createWritable();
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+      }
+    }
+
     setStatus('rendering');
     setErrorMessage('');
     setResult(null);
@@ -180,6 +205,7 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
         format,
         quality,
         hardwareAcceleration: hwAccel,
+        writableStream,
         signal: controller.signal,
         onProgress: (next) => {
           setProgress(next);
@@ -187,7 +213,9 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
         },
       });
       setResult(output);
-      setVideoUrl(URL.createObjectURL(output.blob));
+      if (!output.streamedToDisk) {
+        setVideoUrl(URL.createObjectURL(output.blob));
+      }
       setStatus('done');
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
@@ -417,6 +445,35 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
               </div>
             </section>
 
+            {canStreamToDisk && (format === 'mp4' || format === 'webm') && (
+              <section className="export-section">
+                <div className="export-label-row">
+                  <span className="export-label">Disk streaming</span>
+                  <span className="export-hint">Recommended for long 1080p60 movies (&gt;1 min) to avoid RAM limits.</span>
+                </div>
+                <div className="segmented export-segmented" role="radiogroup" aria-label="Stream to disk">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!streamToDisk}
+                    className={!streamToDisk ? 'is-active' : ''}
+                    onClick={() => setStreamToDisk(false)}
+                  >
+                    In-memory (preview &amp; download)
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={streamToDisk}
+                    className={streamToDisk ? 'is-active' : ''}
+                    onClick={() => setStreamToDisk(true)}
+                  >
+                    Stream to disk
+                  </button>
+                </div>
+              </section>
+            )}
+
             {caps && !anySupported && (
               <div className="export-alert is-error">
                 <AlertTriangle size={16} strokeWidth={2} />
@@ -546,7 +603,7 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
         </div>
       )}
 
-      {status === 'done' && result && videoUrl && (
+      {status === 'done' && result && (videoUrl || result.streamedToDisk) && (
         <div className="export-done-view">
           <div className="done-header">
             <div className="message-icon is-success">
@@ -554,7 +611,7 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
             </div>
             <div>
               <div className="modal-eyebrow">Export complete</div>
-              <h2 id="export-title">Your video is ready</h2>
+              <h2 id="export-title">{result.streamedToDisk ? 'Saved directly to disk' : 'Your video is ready'}</h2>
               <p>
                 {result.frames} frames rendered in {formatElapsed(result.elapsedMs)} —{' '}
                 {result.engine === 'webcodecs' ? 'frame-by-frame with WebCodecs' : 'captured in real time'}.
@@ -562,7 +619,7 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
             </div>
           </div>
 
-          {result.format === 'gif' ? (
+          {result.streamedToDisk || !videoUrl ? null : result.format === 'gif' ? (
             <div className="result-preview">
               <img src={videoUrl} alt="Exported GIF preview" style={{ maxWidth: '100%', maxHeight: 300, borderRadius: 8 }} />
             </div>
@@ -592,10 +649,12 @@ export default function ExportModal({ code, title, aspect, onAspectChange, durat
           </div>
 
           <div className="done-actions">
-            <a className="btn btn-primary btn-download" href={videoUrl} download={result.filename}>
-              <Download size={16} strokeWidth={2.3} />
-              Download video
-            </a>
+            {!result.streamedToDisk && videoUrl && (
+              <a className="btn btn-primary btn-download" href={videoUrl} download={result.filename}>
+                <Download size={16} strokeWidth={2.3} />
+                Download video
+              </a>
+            )}
             <button
               type="button"
               className="btn btn-secondary"

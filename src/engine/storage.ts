@@ -1,5 +1,5 @@
 import { DEFAULT_TEMPLATE } from '../data/templates';
-import { clamp, normalizeExportRange, type AspectId } from './runtime';
+import { clamp, MAX_DURATION, normalizeExportRange, type AspectId } from './runtime';
 
 export interface ProjectRecord {
   id: string;
@@ -43,7 +43,7 @@ export function sanitizeProjectFields(raw: Partial<ProjectRecord>): Omit<Project
     raw.aspect === '1:1' || raw.aspect === '9:16' || raw.aspect === '4:5' || raw.aspect === '16:9' ? raw.aspect : '16:9';
   const duration =
     typeof raw.duration === 'number' && Number.isFinite(raw.duration)
-      ? Math.round(clamp(raw.duration, 1, 30) * 10) / 10
+      ? Math.round(clamp(raw.duration, 1, MAX_DURATION) * 10) / 10
       : DEFAULT_TEMPLATE.duration;
   const fps = raw.fps === 60 ? 60 : 30;
   const code = typeof raw.code === 'string' && raw.code.trim().length > 0 ? raw.code : DEFAULT_TEMPLATE.code;

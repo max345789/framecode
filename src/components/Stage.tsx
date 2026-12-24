@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { Activity, Camera, Minus, Pause, Play, Plus, Repeat2, RotateCcw } from 'lucide-react';
-import { ASPECTS, clamp, formatTime, snapTimeToFrame, type AspectId } from '../engine/runtime';
+import { ASPECTS, clamp, formatTime, MAX_DURATION, snapTimeToFrame, type AspectId } from '../engine/runtime';
 
 export type PreviewScale = 'auto' | 'half' | 'full';
 
@@ -47,7 +47,7 @@ function DurationField({ duration, onChange }: { duration: number; onChange: (va
   const commit = (raw: string) => {
     const parsed = Number.parseFloat(raw.replace(',', '.'));
     if (Number.isFinite(parsed)) {
-      const next = Math.round(clamp(parsed, 1, 30) * 10) / 10;
+      const next = Math.round(clamp(parsed, 1, MAX_DURATION) * 10) / 10;
       onChange(next);
       setDraft(String(next));
     } else {
@@ -57,7 +57,7 @@ function DurationField({ duration, onChange }: { duration: number; onChange: (va
 
   const nudge = (delta: number) => {
     const base = Number.isFinite(Number.parseFloat(draft)) ? Number.parseFloat(draft) : duration;
-    const next = Math.round(clamp(base + delta, 1, 30) * 10) / 10;
+    const next = Math.round(clamp(base + delta, 1, MAX_DURATION) * 10) / 10;
     onChange(next);
     setDraft(String(next));
   };
@@ -170,7 +170,7 @@ export default function Stage({
   const progress = duration > 0 ? clamp(time / duration, 0, 1) : 0;
   const totalFrames = Math.max(1, Math.round(duration * fps));
   const currentFrame = Math.min(totalFrames, Math.round(time * fps));
-  const tickStep = duration <= 10 ? 1 : 2;
+  const tickStep = duration <= 10 ? 1 : duration <= 60 ? 5 : duration <= 180 ? 15 : 60;
   const ticks: number[] = [];
   for (let s = 0; s <= duration + 0.0001; s += tickStep) ticks.push(Math.round(s * 100) / 100);
   if (ticks[ticks.length - 1] < duration - 0.01) ticks.push(duration);

@@ -32,6 +32,7 @@ import {
   compileSceneWithWarnings,
   drawScene,
   formatFileStem,
+  MAX_DURATION,
   SceneError,
   snapTimeToFrame,
   type AspectId,
@@ -85,7 +86,7 @@ function loadProject(): ProjectState {
       saved.aspect === '1:1' || saved.aspect === '9:16' || saved.aspect === '4:5' || saved.aspect === '16:9'
         ? saved.aspect
         : fallback.aspect;
-    const duration = typeof saved.duration === 'number' && Number.isFinite(saved.duration) ? clamp(saved.duration, 1, 30) : fallback.duration;
+    const duration = typeof saved.duration === 'number' && Number.isFinite(saved.duration) ? clamp(saved.duration, 1, MAX_DURATION) : fallback.duration;
     const fps = saved.fps === 60 ? 60 : 30;
     const code = typeof saved.code === 'string' && saved.code.trim().length > 0 ? saved.code : fallback.code;
     const title = typeof saved.title === 'string' && saved.title.trim().length > 0 ? saved.title.slice(0, 48) : fallback.title;
@@ -520,7 +521,7 @@ export default function App() {
 
   const handleDurationChange = useCallback(
     (next: number) => {
-      const safe = clamp(next, 1, 30);
+      const safe = clamp(next, 1, MAX_DURATION);
       setDuration(safe);
       durationRef.current = safe;
       setInPoint((prev) => Math.min(prev, Math.max(0, safe - 0.1)));

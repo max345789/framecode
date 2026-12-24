@@ -49,7 +49,20 @@ function remap(value: number, inMin: number, inMax: number, outMin: number, outM
   return lerpNum(outMin, outMax, shouldClamp ? clampNum(t) : t);
 }
 
+export const MAX_DURATION = 600;
 export const TAU = Math.PI * 2;
+
+export function shot(
+  t: number,
+  start: number,
+  end: number,
+  fn: (localT: number, progress: number) => void,
+): boolean {
+  if (t < start || t >= end) return false;
+  const dur = Math.max(0.0001, end - start);
+  fn(t - start, clampNum((t - start) / dur));
+  return true;
+}
 
 export const ease: Record<string, EaseFn> = {
   linear: (t) => clampNum(t),
@@ -181,7 +194,7 @@ export function grain(ctx: AnyCanvasContext2D, w: number, h: number, opacity = 0
   ctx.restore();
 }
 
-const RUNTIME_PARAMS = ['ctx', 'w', 'h', 't', 'env', 'clamp', 'lerp', 'smoothstep', 'remap', 'ease', 'rng', 'grain', 'TAU'] as const;
+const RUNTIME_PARAMS = ['ctx', 'w', 'h', 't', 'env', 'clamp', 'lerp', 'smoothstep', 'remap', 'ease', 'rng', 'grain', 'shot', 'TAU'] as const;
 
 /** Lines added before user code in the generated function body (plus 2 V8 wrapper lines). */
 const WRAPPER_OFFSET = 3;
@@ -358,7 +371,7 @@ export function compileSceneWithWarnings(code: string): CompileResult {
 
   const runner: SceneRunner = (ctx, w, h, t, env) => {
     try {
-      factory(ctx, w, h, t, env, clamp, lerp, smoothstep, remap, ease, rng, grain, TAU);
+      factory(ctx, w, h, t, env, clamp, lerp, smoothstep, remap, ease, rng, grain, shot, TAU);
     } catch (error) {
       if (error instanceof SceneError) throw error;
       const err = error as Error;

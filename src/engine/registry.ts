@@ -104,6 +104,12 @@ export const SCENE_HELPERS: HelperDoc[] = [
     snippet: 'grain(ctx, w, h, ${1:0.06}, ${2:1})',
   },
   {
+    name: 'shot',
+    signature: 'shot(t, start, end, (localT, progress) => ...)',
+    description: 'Run a scene shot only while t is within [start, end) — ideal for multi-scene 2D movies.',
+    snippet: 'shot(t, ${1:0}, ${2:4}, (lt, p) => {\n  ${3}\n});',
+  },
+  {
     name: 'TAU',
     signature: 'TAU',
     description: '2π, handy for angles and orbits.',

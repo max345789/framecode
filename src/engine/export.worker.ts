@@ -1,5 +1,5 @@
-import { ArrayBufferTarget as Mp4Target, Muxer as Mp4Muxer } from 'mp4-muxer';
-import { ArrayBufferTarget as WebmTarget, Muxer as WebmMuxer } from 'webm-muxer';
+import { ArrayBufferTarget as Mp4Target, Muxer as Mp4Muxer, StreamTarget as Mp4StreamTarget } from 'mp4-muxer';
+import { ArrayBufferTarget as WebmTarget, Muxer as WebmMuxer, StreamTarget as WebmStreamTarget } from 'webm-muxer';
 import { compileScene, drawScene, normalizeExportRange, type AspectId } from './runtime';
 import type { ExportFormat, HardwareAccelerationPreference } from './export';
 
@@ -27,6 +27,7 @@ export interface WorkerStartPayload {
   audioChannels?: Float32Array[];
   audioSampleRate?: number;
   audioCodec?: string;
+  streamToDisk?: boolean;
 }
 
 export type WorkerInboundMessage =
@@ -61,6 +62,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
     audioChannels,
     audioSampleRate,
     audioCodec,
+    streamToDisk,
   } = msg.payload;
 
   const started = performance.now();
@@ -99,17 +101,39 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
     const audioSampleRateVal = audioSampleRate ?? 48_000;
     const audioChannelCount = audioChannels?.length ?? 2;
 
-    let muxer: Mp4Muxer<Mp4Target> | WebmMuxer<WebmTarget>;
+    let muxer: Mp4Muxer<Mp4Target | Mp4StreamTarget> | WebmMuxer<WebmTarget | WebmStreamTarget>;
+    let streamedBytes = 0;
+
     if (format === 'mp4') {
+      const target = streamToDisk
+        ? new Mp4StreamTarget({
+            chunked: true,
+            onData: (data, position) => {
+              streamedBytes = Math.max(streamedBytes, position + data.byteLength);
+              const copy = new Uint8Array(data);
+              self.postMessage({ type: 'chunk', data: copy, position }, [copy.buffer] as unknown as StructuredSerializeOptions);
+            },
+          })
+        : new Mp4Target();
       muxer = new Mp4Muxer({
-        target: new Mp4Target(),
+        target,
         video: { codec: 'avc', width, height, frameRate: fps },
         ...(hasAudio ? { audio: { codec: 'aac', numberOfChannels: audioChannelCount, sampleRate: audioSampleRateVal } } : {}),
-        fastStart: 'in-memory',
+        fastStart: streamToDisk ? false : 'in-memory',
       });
     } else {
+      const target = streamToDisk
+        ? new WebmStreamTarget({
+            chunked: true,
+            onData: (data, position) => {
+              streamedBytes = Math.max(streamedBytes, position + data.byteLength);
+              const copy = new Uint8Array(data);
+              self.postMessage({ type: 'chunk', data: copy, position }, [copy.buffer] as unknown as StructuredSerializeOptions);
+            },
+          })
+        : new WebmTarget();
       muxer = new WebmMuxer({
-        target: new WebmTarget(),
+        target,
         video: { codec: 'V_VP9', width, height, frameRate: fps },
         ...(hasAudio ? { audio: { codec: 'A_OPUS', numberOfChannels: audioChannelCount, sampleRate: audioSampleRateVal } } : {}),
       });
@@ -238,20 +262,32 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
 
     if (encoder.state !== 'closed') encoder.close();
 
-    const buffer = (muxer.target as Mp4Target | WebmTarget).buffer;
     const mimeType = format === 'mp4' ? 'video/mp4' : 'video/webm';
 
-    self.postMessage(
-      {
+    if (streamToDisk) {
+      self.postMessage({
         type: 'done',
-        buffer,
+        buffer: new ArrayBuffer(0),
+        streamedBytes,
         mimeType,
         frames: totalFrames,
         duration: totalFrames / fps,
         elapsedMs: performance.now() - started,
-      },
-      [buffer] as unknown as StructuredSerializeOptions,
-    );
+      });
+    } else {
+      const buffer = (muxer.target as Mp4Target | WebmTarget).buffer;
+      self.postMessage(
+        {
+          type: 'done',
+          buffer,
+          mimeType,
+          frames: totalFrames,
+          duration: totalFrames / fps,
+          elapsedMs: performance.now() - started,
+        },
+        [buffer] as unknown as StructuredSerializeOptions,
+      );
+    }
   } catch (error) {
     self.postMessage({
       type: 'error',

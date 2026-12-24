@@ -8,9 +8,11 @@ import {
   formatFileStem,
   formatTime,
   lerp,
+  MAX_DURATION,
   normalizeExportRange,
   rng,
   SceneError,
+  shot,
   snapTimeToFrame,
 } from './runtime';
 
@@ -107,5 +109,20 @@ function render(ctx, w, h, t, env) {
       rangeDuration: 6,
     });
     expect(normalizeExportRange(5, 2, 6).rangeDuration).toBeGreaterThanOrEqual(0.1);
+  });
+
+  it('supports long 2D movie durations and shot() time slicing', () => {
+    expect(MAX_DURATION).toBe(600);
+    let hit = false;
+    expect(shot(1.5, 0, 1, () => (hit = true))).toBe(false);
+    expect(hit).toBe(false);
+    expect(
+      shot(2.5, 2, 4, (lt, p) => {
+        hit = true;
+        expect(lt).toBeCloseTo(0.5);
+        expect(p).toBeCloseTo(0.25);
+      }),
+    ).toBe(true);
+    expect(hit).toBe(true);
   });
 });

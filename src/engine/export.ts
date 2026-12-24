@@ -56,6 +56,7 @@ export interface PlatformPreset {
 }
 
 export const PLATFORM_PRESETS: PlatformPreset[] = [
+  { id: 'movie-1080p60', label: 'Movie 16:9 · 1080p60', aspect: '16:9', scale: 1, fps: 60, quality: 'high' },
   { id: 'youtube-4k', label: 'YouTube 16:9 · 4K', aspect: '16:9', scale: 2, fps: 60, quality: 'high' },
   { id: 'shorts-9-16', label: 'Shorts / Reels 9:16', aspect: '9:16', scale: 1, fps: 60, quality: 'standard' },
   { id: 'feed-4-5', label: 'Feed 4:5', aspect: '4:5', scale: 1, fps: 30, quality: 'standard' },
@@ -84,6 +85,7 @@ export interface ExportOptions {
   quality?: QualityPreset;
   hardwareAcceleration?: HardwareAccelerationPreference;
   bitrate?: number;
+  writableStream?: FileSystemWritableFileStream;
   signal?: AbortSignal;
   onProgress?: (progress: ExportProgress) => void;
 }
@@ -101,6 +103,7 @@ export interface ExportResult {
   size: number;
   elapsedMs: number;
   engine: 'webcodecs' | 'mediarecorder' | 'canvas';
+  streamedToDisk?: boolean;
 }
 
 const H264_CODECS = ['avc1.640034', 'avc1.640033', 'avc1.4d0033', 'avc1.64002a', 'avc1.4d002a', 'avc1.42001f', 'avc1.4d0028'];
@@ -290,12 +293,14 @@ async function exportWithWorker(
     outPoint,
     quality = 'standard',
     hardwareAcceleration = 'no-preference',
+    writableStream,
     signal,
     onProgress,
   } = options;
   if (!code) throw new Error('Scene source code is required for worker export.');
   const bitrate = options.bitrate ?? defaultBitrate(width, height, fps, quality);
   const fonts = collectDocumentFontDescriptors();
+  const streamToDisk = Boolean(writableStream);
 
   return new Promise<ExportResult>((resolve, reject) => {
     if (signal?.aborted) {
@@ -304,6 +309,7 @@ async function exportWithWorker(
     }
 
     const worker = new Worker(new URL('./export.worker.ts', import.meta.url), { type: 'module' });
+    let writeQueue = Promise.resolve();
 
     const cleanup = () => {
       signal?.removeEventListener('abort', onAbort);
@@ -313,6 +319,9 @@ async function exportWithWorker(
     const onAbort = () => {
       worker.postMessage({ type: 'cancel' });
       cleanup();
+      if (writableStream) {
+        writableStream.abort().catch(() => {});
+      }
       reject(abortError());
     };
 
@@ -321,40 +330,80 @@ async function exportWithWorker(
     worker.onmessage = (event: MessageEvent) => {
       const msg = event.data as
         | { type: 'progress'; progress: ExportProgress }
-        | { type: 'done'; buffer: ArrayBuffer; mimeType: string; frames: number; duration: number; elapsedMs: number }
+        | { type: 'chunk'; data: Uint8Array; position: number }
+        | { type: 'done'; buffer: ArrayBuffer; streamedBytes?: number; mimeType: string; frames: number; duration: number; elapsedMs: number }
         | { type: 'error'; message: string; aborted?: boolean };
 
       if (msg.type === 'progress') {
         onProgress?.(msg.progress);
+      } else if (msg.type === 'chunk' && writableStream) {
+        const { data, position } = msg;
+        writeQueue = writeQueue.then(() =>
+          writableStream.write({ type: 'write', position, data: data as unknown as BufferSource }),
+        );
       } else if (msg.type === 'done') {
-        cleanup();
-        const blob = new Blob([msg.buffer], { type: msg.mimeType });
-        if (blob.size === 0) {
-          reject(new Error('The encoder produced an empty video file.'));
-          return;
-        }
-        resolve({
-          blob,
-          filename: '',
-          format,
-          mimeType: msg.mimeType,
-          width,
-          height,
-          fps,
-          frames: msg.frames,
-          duration: msg.duration,
-          size: blob.size,
-          elapsedMs: msg.elapsedMs,
-          engine: 'webcodecs',
-        });
+        writeQueue
+          .then(async () => {
+            if (writableStream) {
+              await writableStream.close();
+            }
+            cleanup();
+            if (streamToDisk) {
+              resolve({
+                blob: new Blob([], { type: msg.mimeType }),
+                filename: '',
+                format,
+                mimeType: msg.mimeType,
+                width,
+                height,
+                fps,
+                frames: msg.frames,
+                duration: msg.duration,
+                size: msg.streamedBytes ?? 0,
+                elapsedMs: msg.elapsedMs,
+                engine: 'webcodecs',
+                streamedToDisk: true,
+              });
+              return;
+            }
+            const blob = new Blob([msg.buffer], { type: msg.mimeType });
+            if (blob.size === 0) {
+              reject(new Error('The encoder produced an empty video file.'));
+              return;
+            }
+            resolve({
+              blob,
+              filename: '',
+              format,
+              mimeType: msg.mimeType,
+              width,
+              height,
+              fps,
+              frames: msg.frames,
+              duration: msg.duration,
+              size: blob.size,
+              elapsedMs: msg.elapsedMs,
+              engine: 'webcodecs',
+            });
+          })
+          .catch((err) => {
+            cleanup();
+            reject(err instanceof Error ? err : new Error(String(err)));
+          });
       } else if (msg.type === 'error') {
         cleanup();
+        if (writableStream) {
+          writableStream.abort().catch(() => {});
+        }
         reject(msg.aborted ? abortError() : new Error(msg.message));
       }
     };
 
     worker.onerror = (err) => {
       cleanup();
+      if (writableStream) {
+        writableStream.abort().catch(() => {});
+      }
       reject(new Error(err.message || 'Export worker failed.'));
     };
 
@@ -381,6 +430,7 @@ async function exportWithWorker(
           bitrate,
           hardwareAcceleration,
           fonts,
+          streamToDisk,
           ...(audio ?? {}),
         },
       },
